@@ -1,10 +1,10 @@
 {
-	"id": "floating-notes",
-	"name": "Floating Notes",
-	"version": "1.8.4",
-	"minAppVersion": "1.5.7",
-	"description": "Floating popout window for instant note capture, inspired by Raycast Notes.",
-	"author": "haotiencheng",
-	"authorUrl": "https://github.com/haotiencheng",
-	"isDesktopOnly": true
+  "id": "floating-notes",
+  "name": "Floating Notes",
+  "version": "1.8.4",
+  "minAppVersion": "1.5.7",
+  "description": "Unofficial build with dynamic height and macOS Scratchpad translucency.",
+  "author": "haotiencheng",
+  "authorUrl": "https://github.com/haotiencheng",
+  "isDesktopOnly": true
 }

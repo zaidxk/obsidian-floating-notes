@@ -50,8 +50,31 @@ body.floating-notes-no-tabs .view-header {
 	app-region: drag;
 }
 
-body.floating-notes-no-tabs .view-header button,
-body.floating-notes-no-tabs .view-header .view-header-title-container {
+/* Keep the entire title draggable in the single-note window. */
+body.floating-notes-no-tabs:not(.floating-notes-docks) .view-header-title-container {
+	-webkit-app-region: drag;
+	app-region: drag;
+	user-select: none;
+}
+
+/* When Obsidian hides the file header too, retain a blank grab strip. */
+body.floating-notes-no-tabs:not(.floating-notes-docks):not(.show-view-header)
+	.workspace-tabs.mod-top > .workspace-tab-header-container {
+	display: flex;
+	flex: 0 0 32px;
+	background: transparent;
+	border: none;
+	-webkit-app-region: drag;
+	app-region: drag;
+}
+
+body.floating-notes-no-tabs:not(.floating-notes-docks):not(.show-view-header)
+	.workspace-tabs.mod-top > .workspace-tab-header-container > :not(.floating-height-switch) {
+	display: none !important;
+}
+
+body.floating-notes-no-tabs .view-header :is(button, .clickable-icon, .view-actions),
+body.floating-notes-no-tabs.floating-notes-docks .view-header-title-container {
 	-webkit-app-region: no-drag;
 	app-region: no-drag;
 }
@@ -84,4 +107,66 @@ body.floating-notes-no-tabs .view-header.floating-notes-first-header {
 
 body.floating-notes-no-tabs.is-hidden-frameless:not(.is-fullscreen) .view-header.floating-notes-last-header {
 	padding-right: calc(var(--size-4-2) + var(--frame-right-space, 0px));
+}
+
+/* Only tint the popout background. The editor and controls stay opaque. */
+html.floating-scratch-glass,
+html.floating-scratch-glass body :is(
+	.app-container, .horizontal-main-container, .workspace, .workspace-split,
+	.workspace-tabs, .workspace-tab-container, .workspace-leaf, .workspace-leaf-content,
+	.workspace-tab-header-container, .view-header, .view-header-title-container,
+	.view-content, .markdown-source-view, .markdown-reading-view, .markdown-preview-view,
+	.cm-editor, .cm-scroller, .cm-gutters
+) {
+	background: transparent !important;
+}
+html.floating-scratch-glass body {
+	background: color-mix(in srgb, var(--background-primary) var(--scratch-tint), transparent) !important;
+}
+html.floating-scratch-glass .view-header-title-container::after {
+	background: transparent !important;
+}
+
+/* A full-height click target beside the reading mode button. */
+body button.floating-height-switch {
+	-webkit-app-region: no-drag;
+	app-region: no-drag;
+	align-self: center;
+	flex: 0 0 36px;
+	height: 26px;
+	padding: 0;
+	margin-inline-start: auto;
+	display: grid;
+	place-items: center;
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	cursor: pointer;
+}
+button.floating-height-switch::before,
+button.floating-height-switch::after {
+	content: "";
+	grid-area: 1 / 1;
+	border-radius: 99px;
+}
+button.floating-height-switch::before {
+	width: 32px;
+	height: 18px;
+	background: var(--text-faint);
+}
+button.floating-height-switch::after {
+	width: 14px;
+	height: 14px;
+	background: white;
+	transform: translateX(-7px);
+	box-shadow: 0 1px 2px #0004;
+}
+button.floating-height-switch[aria-checked="true"]::before {
+	background: #29965e;
+}
+button.floating-height-switch[aria-checked="true"]::after {
+	transform: translateX(7px);
+}
+body button.floating-height-switch:focus-visible {
+	outline: 2px solid var(--text-normal);
 }

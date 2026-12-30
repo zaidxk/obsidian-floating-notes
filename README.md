@@ -1,16 +1,18 @@
-# Floating Notes
+# Floating Notes for Obsidian Desktop
 
-[![Obsidian plugin listing](https://img.shields.io/badge/Obsidian-Floating%20Notes-7c3aed?logo=obsidian&logoColor=white)](https://community.obsidian.md/plugins/floating-notes)
+[Download the Scratchpad ZIP](https://github.com/zaidxk/obsidian-floating-notes/raw/refs/heads/main/downloads/Obsidian-Scratchpad-Dynamic.zip) · [Mac setup guide](Floating-Notes-Mac-Setup.md)
 
-A lightweight Obsidian plugin that opens a floating popout window for instant note capture — inspired by [Raycast Notes](https://www.raycast.com/core-features/notes).
+This fork of [haotiencheng’s Floating Notes](https://github.com/haotiencheng/obsidian-floating-notes) opens a floating Markdown editor. On a fresh install, **Floating Notes → Toggle popout** opens or creates `Scratchpad.md` at the top level of your vault. Existing installations keep their capture settings.
 
-Listing: **https://community.obsidian.md/plugins/floating-notes** — or [add it to Obsidian directly](obsidian://show-plugin?id=floating-notes).
+- **Drag the title bar** to move the window even when tabs are hidden.
+- **Use the top-right switch** to turn dynamic height on or off. The window starts at 220 points, grows as needed and scrolls when it reaches the screen limit. Turn the switch off to resize by hand. The plugin remembers your last manual height.
+- **Adjust the background on macOS** under Settings → Floating Notes → Scratchpad background opacity. The text stays fully opaque in all capture modes.
 
 ## Why
 
 Raycast Notes lets you jot down ideas instantly with a global hotkey and a clean, floating editor. macOS makes truly global hotkeys hard to wire up to a single Obsidian command, so this plugin combines:
 
-- An in-app command (`Toggle floating notes`) you can bind in Obsidian's hotkey settings
+- An in-app command (`Toggle popout`) you can bind in Obsidian's hotkey settings
 - An `obsidian://floating-notes` URI handler you can trigger from Raycast / Shortcuts / Alfred for a system-wide hotkey
 - A loopback HTTP endpoint (`http://127.0.0.1:51234/toggle`) for shell scripts and other tools
 
@@ -26,7 +28,7 @@ The result: press one hotkey from anywhere, get a distraction-free Obsidian edit
 - **Auto-launch** — the bundled script starts Obsidian if it isn't running, then toggles
 - **Five capture modes**
   - **Current active note** — opens whatever note you're viewing
-  - **Fixed note** — always opens a specific note (e.g. `Inbox.md`)
+  - **Fixed note** — always opens a specific note (e.g. `Scratchpad.md`)
   - **New note every time** — creates a fresh timestamped note in a folder
   - **Today's daily note** — opens (or creates) today's daily note
   - **Plugin view** — opens any registered view, e.g. Journal View or Calendar
@@ -34,38 +36,34 @@ The result: press one hotkey from anywhere, get a distraction-free Obsidian edit
 
 ## Installation
 
-### From the plugin store (recommended)
+### Install this fork
 
-1. Obsidian → **Settings → Community plugins → Browse**
-2. Search for **Floating Notes**
-3. **Install**, then **Enable**
+1. Download and extract the ZIP above. Quit Obsidian.
+2. Copy the `floating-notes` folder into `<vault>/.obsidian/plugins/`. If you already have Floating Notes, back up its folder first and keep your existing `data.json`.
+3. Reopen Obsidian and enable **Floating Notes** in Settings → Community plugins. Open the command palette and select **Floating Notes: Toggle popout**.
 
-Or open the [listing](https://community.obsidian.md/plugins/floating-notes) in a browser and
-click **Add to Obsidian**.
-
-### Manual
-
-1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/haotiencheng/obsidian-floating-notes/releases)
-2. Create a folder `<your-vault>/.obsidian/plugins/floating-notes/`
-3. Copy the files into that folder
-4. Enable **Floating Notes** in **Settings → Community plugins**
+This fork shares the original plugin ID. Installing or updating from the community directory replaces the custom build. The ZIP includes an optional, unnotarized macOS helper for consistent blur when the window loses focus. You can omit `scratch-effect.node` on any platform.
 
 ### Build from source
 
 ```bash
-git clone https://github.com/haotiencheng/obsidian-floating-notes.git
+git clone https://github.com/zaidxk/obsidian-floating-notes.git
 cd obsidian-floating-notes
-npm install
+npm ci
 npm run build
 ```
 
-Then copy `main.js` and `manifest.json` into your vault's plugin folder.
+Copy `main.js`, `manifest.json` and `styles.css` into the plugin folder. The standard build uses the system blur on macOS. For the optional focus helper, run `./build-scratch.sh` on a Mac with Clang and Node headers, then copy the matching `scratch-effect.node` alongside the rebuilt files.
+
+### Run the tests
+
+After installing dependencies, run `npx playwright install chromium` and `npm test`. To use an existing Chromium executable, set `CHROMIUM_PATH`. The tests use a simulated popout and a browser editor without opening your vault.
 
 ## Usage
 
 ### In Obsidian (local hotkey)
 
-**Settings → Hotkeys** → search `Toggle floating notes` → bind a key. No default hotkey is set.
+**Settings → Hotkeys** → search `Toggle popout` → bind a key. No default hotkey is set.
 
 This hotkey only fires when Obsidian is the active app. For a truly global hotkey, see below.
 
@@ -293,13 +291,16 @@ Changed the port in settings? Export it for the script: `FLOATING_NOTES_PORT=512
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| Capture mode | What to show in the popout window | Current active note |
-| Fixed note path | Path to the note (when mode is "Fixed note") | `Inbox.md` |
+| Capture mode | What to show in the popout window | Fixed note |
+| Fixed note path | Path to the note (when mode is "Fixed note") | `Scratchpad.md` |
 | New note folder | Folder for new notes (when mode is "New note every time") | `Inbox` |
 | Capture view | Which view to open (when mode is "Plugin view"), from any installed view | none |
 | Reapply capture on show | Reload the capture target every time the popout is shown, instead of keeping what was open last | Off |
 | Always on top | Float popout above other windows | On |
-| Hide tab bar | Hide the popout's tab bar (a 12px strip stays draggable) | Off |
+| Hide tab bar | Drag the file header or the top strip to move the window | On |
+| Dynamic height | Fit the Markdown note while keeping the window width | On |
+| Scratchpad translucency | Apply macOS blur to the popout background | On |
+| Scratchpad background opacity | Adjust the tint over the blur while keeping the text opaque | 30% |
 | Show side panels | Collapsible panels on either side of the note in the popout | Off |
 | Left / right panel view | Which view runs in each panel, from any installed view | File explorer / Backlink |
 | Keep the main window awake | Stop Electron throttling the minimized main window, so plugin content still renders in the popout | Off |

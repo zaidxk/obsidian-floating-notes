@@ -1,3 +1,4 @@
+import { BASE_HEIGHT, watchHeight } from "./sizing";
 import {
 	App,
 	Notice,
@@ -10,8 +11,11 @@ import {
 	WorkspaceWindow,
 	normalizePath,
 } from "obsidian";
+import { pinScratchEffect } from "./scratch-focus";
 import * as http from "http";
 import { execFile } from "child_process";
+
+declare const SCRATCH_HELPER_HASH: string;
 
 type CaptureMode = "active" | "fixed" | "new" | "daily" | "view";
 
@@ -31,11 +35,13 @@ interface FloatingNotesSettings {
 	newNoteFolder: string;
 	captureView: string;
 	reapplyOnShow: boolean;
+	dynamicHeight: boolean;
+	scratchGlass: boolean;
+	scratchTint: number;
 	alwaysOnTop: boolean;
 	visibleOnAllSpaces: boolean;
 	port: number;
 	bounds: WindowBounds | null;
-	opacity: number;
 	hideTabBar: boolean;
 	showSidePanel: boolean;
 	disableBackgroundThrottling: boolean;
@@ -48,17 +54,19 @@ interface FloatingNotesSettings {
 }
 
 const DEFAULT_SETTINGS: FloatingNotesSettings = {
-	mode: "active",
-	fixedNotePath: "Inbox.md",
+	mode: "fixed",
+	fixedNotePath: "Scratchpad.md",
 	newNoteFolder: "Inbox",
 	captureView: "",
 	reapplyOnShow: false,
+	dynamicHeight: true,
+	scratchGlass: true,
+	scratchTint: 30,
 	alwaysOnTop: true,
 	visibleOnAllSpaces: true,
 	port: 51234,
 	bounds: null,
-	opacity: 1,
-	hideTabBar: false,
+	hideTabBar: true,
 	showSidePanel: false,
 	disableBackgroundThrottling: false,
 	leftPanelOpen: true,
@@ -69,8 +77,6 @@ const DEFAULT_SETTINGS: FloatingNotesSettings = {
 	rightPanelView: RIGHT_PANEL_VIEW,
 };
 
-const MIN_OPACITY = 0.2;
-const MAX_OPACITY = 1;
 const HIDE_TAB_BAR_CLASS = "floating-notes-no-tabs";
 // Popout windows have no left/right dock (Workspace owns one of each, bound to
 // the main window), so the docks here are plain leaf splits inside the popout,
@@ -117,6 +123,9 @@ const DOCKS: Record<DockSide, { icon: string; label: string }> = {
 };
 
 interface ElectronBrowserWindow {
+	setVibrancy?(material: "sidebar" | null): void;
+	getBackgroundColor?(): string;
+	setBackgroundColor?(color: string): void;
 	isDestroyed(): boolean;
 	setSkipTaskbar(skip: boolean): void;
 	setAlwaysOnTop(flag: boolean, level?: string): void;
@@ -132,7 +141,7 @@ interface ElectronBrowserWindow {
 	setFocusable(focusable: boolean): void;
 	getBounds(): WindowBounds;
 	setBounds(bounds: Partial<WindowBounds>): void;
-	webContents?: { setBackgroundThrottling?(allowed: boolean): void };
+	webContents?: { getZoomFactor?(): number; setBackgroundThrottling?(allowed: boolean): void };
 	on(event: "resize" | "move" | "moved", listener: () => void): void;
 	off(event: "resize" | "move" | "moved", listener: () => void): void;
 }
@@ -163,6 +172,7 @@ interface PopoutWindow extends Window {
 
 export default class FloatingNotesPlugin extends Plugin {
 	settings: FloatingNotesSettings;
+	private sizing?: ReturnType<typeof watchHeight>;
 	private captureWindow: WorkspaceWindow | null = null;
 	/** The leaf holding the captured note or view. Panels split off this one. */
 	private contentLeaf: WorkspaceLeaf | null = null;
@@ -191,6 +201,9 @@ export default class FloatingNotesPlugin extends Plugin {
 			},
 		});
 
+		this.registerEvent(this.app.workspace.on("file-open", () => this.updateGlass()));
+		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateGlass()));
+		this.registerEvent(this.app.vault.on("rename", () => this.updateGlass()));
 		this.registerObsidianProtocolHandler("floating-notes", () => {
 			void this.toggleCapture();
 		});
@@ -216,13 +229,15 @@ export default class FloatingNotesPlugin extends Plugin {
 
 		this.registerEvent(
 			this.app.workspace.on("resize", () => {
-				if (this.captureWindow) this.savePanelWidths();
+				if (this.captureWindow && this.settings.showSidePanel) this.savePanelWidths();
 			})
 		);
 
 		this.registerEvent(
 			this.app.workspace.on("layout-change", () => {
+				this.updateGlass();
 				if (this.captureWindow) this.renderDockToggles();
+				this.sizing?.refresh();
 			})
 		);
 
@@ -287,10 +302,12 @@ export default class FloatingNotesPlugin extends Plugin {
 				}
 
 				if (opts.restoreBounds && this.settings.bounds) {
-					bw.setBounds(this.settings.bounds);
+					bw.setBounds({ ...this.settings.bounds, height: this.settings.dynamicHeight ? BASE_HEIGHT : this.settings.bounds.height });
+				} else if (!this.settings.dynamicHeight) {
+					bw.setBounds({ height: this.settings.bounds?.height ?? BASE_HEIGHT });
 				}
 
-				bw.setOpacity(this.clampedOpacity());
+				bw.setOpacity(1);
 				bw.setIgnoreMouseEvents(false);
 
 				this.applyTabBarSetting();
@@ -298,6 +315,8 @@ export default class FloatingNotesPlugin extends Plugin {
 				void this.applySidePanelSetting();
 
 				this.attachBoundsListener(bw);
+				this.updateGlass();
+				this.updateSizing();
 
 				if (opts.focus) bw.focus();
 
@@ -316,10 +335,14 @@ export default class FloatingNotesPlugin extends Plugin {
 	}
 
 	onunload() {
+		this.removeHeightSwitch();
+		this.sizing?.stop();
+		this.detachBoundsListener();
 		// A hidden popout is only transparent and unfocusable at the Electron
 		// level. Left that way after unload it would linger as an invisible
 		// always-on-top window that nothing can reach. Make it visible again.
-		if (this.popoutHidden) this.showPopout();
+		if (this.popoutHidden && this.isPopoutAlive()) this.showPopout();
+		this.clearGlass();
 		this.clearFocusReleaseTimer();
 		// Hand throttling back to Electron on the way out.
 		this.applyBackgroundThrottling(true);
@@ -337,18 +360,71 @@ export default class FloatingNotesPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		const saved = (await this.loadData()) as Partial<FloatingNotesSettings> | null;
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved ?? {});
+		const saved = (await this.loadData()) as (Partial<FloatingNotesSettings> & { opacity?: number }) | null;
+		const { opacity, ...settings } = saved ?? {};
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, settings);
+		// Older versions faded the entire window outside fixed-note glass mode.
+		// Keep that preference as a background percentage only.
+		if (typeof opacity === "number" && Number.isFinite(opacity) &&
+			(this.settings.mode !== "fixed" || !this.settings.scratchGlass)) {
+			this.settings.scratchTint = Math.round(Math.max(0, Math.min(1, opacity)) * 100);
+			if (opacity < 1) this.settings.scratchGlass = true;
+		}
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 	}
 
-	private clampedOpacity(): number {
-		const v = this.settings.opacity;
-		if (!Number.isFinite(v)) return MAX_OPACITY;
-		return Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, v));
+	private glassBackground: string | undefined;
+
+	updateGlass() {
+		const bw = this.popoutBW;
+		const win = this.captureWindow?.win;
+		if (!bw || !win || !this.isPopoutAlive()) return;
+		if (process.platform !== "darwin" || !this.settings.scratchGlass ||
+			!bw.setVibrancy || !bw.getBackgroundColor || !bw.setBackgroundColor) {
+			this.clearGlass();
+			return;
+		}
+		const root = win.document.documentElement;
+		const value = this.settings.scratchTint;
+		const tint = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 75;
+		if (root.style.getPropertyValue("--scratch-tint") !== tint + "%") {
+			root.style.setProperty("--scratch-tint", tint + "%");
+		}
+		if (this.glassBackground !== undefined) return;
+		try {
+			this.glassBackground = bw.getBackgroundColor();
+			bw.setVibrancy("sidebar");
+			if (SCRATCH_HELPER_HASH) pinScratchEffect(this, win, bw, SCRATCH_HELPER_HASH);
+			bw.setBackgroundColor("#00000000");
+			root.classList.add("floating-scratch-glass");
+		} catch (error) {
+			this.clearGlass();
+			console.warn("Scratchpad translucency unavailable", error);
+		}
+	}
+
+	private clearGlass() {
+		if (this.glassBackground === undefined) return;
+		const color = this.glassBackground;
+		this.glassBackground = undefined;
+		const win = this.captureWindow?.win;
+		if (win && !win.closed) {
+			win.document.documentElement.classList.remove("floating-scratch-glass");
+			win.document.documentElement.style.removeProperty("--scratch-tint");
+		}
+		const bw = this.popoutBW;
+		if (bw && this.isPopoutAlive()) {
+			// A failed native call must not interrupt hide/show or plugin teardown.
+			for (const restore of [
+				() => bw.setVibrancy?.(null),
+				() => bw.setBackgroundColor?.(color),
+			]) {
+				try { restore(); } catch (error) { console.warn("Could not restore popout appearance", error); }
+			}
+		}
 	}
 
 	applyTabBarSetting() {
@@ -557,6 +633,7 @@ export default class FloatingNotesPlugin extends Plugin {
 		if (!doc) return;
 		this.removeDockToggles();
 		this.markFirstHeader();
+		this.renderHeightSwitch();
 		if (!this.settings.showSidePanel) return;
 
 		for (const side of ["left", "right"] as DockSide[]) {
@@ -630,12 +707,6 @@ export default class FloatingNotesPlugin extends Plugin {
 				/* ignore */
 			}
 		}
-	}
-
-	applyOpacity() {
-		if (!this.popoutBW || this.popoutBW.isDestroyed()) return;
-		if (this.popoutHidden) return;
-		this.popoutBW.setOpacity(this.clampedOpacity());
 	}
 
 	private startServer() {
@@ -784,6 +855,7 @@ export default class FloatingNotesPlugin extends Plugin {
 			this.popoutBW.setIgnoreMouseEvents(true);
 			this.popoutBW.setSkipTaskbar(true);
 			this.popoutHidden = true;
+			this.sizing?.refresh();
 			// An invisible window must not keep keyboard focus, or the next
 			// shortcut (e.g. the command palette) lands inside it. Making it
 			// unfocusable drops key status. Defer it past the keyup of the
@@ -836,12 +908,14 @@ export default class FloatingNotesPlugin extends Plugin {
 		if (!this.popoutBW || this.popoutBW.isDestroyed()) return;
 		void this.rememberPreviousApp();
 		this.clearFocusReleaseTimer();
+		this.updateGlass();
 		this.popoutBW.setFocusable(true);
-		this.popoutBW.setOpacity(this.clampedOpacity());
+		this.popoutBW.setOpacity(1);
 		this.popoutBW.setIgnoreMouseEvents(false);
 		this.popoutBW.setSkipTaskbar(false);
 		this.popoutBW.focus();
 		this.popoutHidden = false;
+		this.sizing?.refresh();
 	}
 
 	private clearPendingOpen() {
@@ -867,7 +941,64 @@ export default class FloatingNotesPlugin extends Plugin {
 		}
 	}
 
+	private heightSwitch?: HTMLButtonElement;
+
+	private removeHeightSwitch() {
+		this.heightSwitch?.remove();
+		this.heightSwitch = undefined;
+	}
+
+	private renderHeightSwitch() {
+		const host = this.hostLeaf()?.view.containerEl;
+		const doc = host?.ownerDocument;
+		if (!host || !doc) return this.removeHeightSwitch();
+		const header = doc.body.classList.contains("show-view-header")
+			? host.querySelector(".view-header")
+			: host.closest(".workspace-tabs")?.querySelector(".workspace-tab-header-container");
+		if (!header) return this.removeHeightSwitch();
+		if (!this.heightSwitch) {
+			const button = doc.createElement("button");
+			button.type = "button";
+			button.className = "floating-height-switch";
+			button.setAttribute("role", "switch");
+			button.setAttribute("aria-label", "Dynamic height");
+			button.addEventListener("click", () => void this.setDynamicHeight(!this.settings.dynamicHeight));
+			this.heightSwitch = button;
+		}
+		const button = this.heightSwitch;
+		button.setAttribute("aria-checked", String(this.settings.dynamicHeight));
+		button.title = this.settings.dynamicHeight ? "Dynamic height on" : "Dynamic height off";
+		if (button.parentElement !== header) header.insertBefore(button, header.querySelector(":scope > .view-actions"));
+	}
+
+	async setDynamicHeight(enabled: boolean) {
+		if (enabled && !this.settings.dynamicHeight && this.popoutBW && this.isPopoutAlive()) {
+			// Capture a drag even if the debounced resize save hasn't fired yet.
+			this.settings.bounds = this.popoutBW.getBounds();
+		}
+		this.settings.dynamicHeight = enabled;
+		this.sizing?.setDynamic(enabled, this.settings.bounds?.height ?? BASE_HEIGHT);
+		this.updateSizing();
+		await this.saveSettings();
+	}
+
+	updateSizing() {
+		this.renderHeightSwitch();
+		if (!this.captureWindow || !this.popoutBW) return;
+		if (this.sizing) {
+			this.sizing.refresh();
+			return;
+		}
+		this.sizing = watchHeight(this.captureWindow.win, this.popoutBW, () =>
+			this.popoutHidden ? null : this.hostLeaf()?.view.containerEl ?? null,
+			process.platform === "darwin", this.settings.dynamicHeight);
+	}
+
 	private resetState() {
+		this.removeHeightSwitch();
+		this.clearGlass();
+		this.sizing?.stop();
+		this.sizing = undefined;
 		this.detachBoundsListener();
 		this.removeDockToggles();
 		this.captureWindow = null;
@@ -876,6 +1007,12 @@ export default class FloatingNotesPlugin extends Plugin {
 		this.popoutBW = null;
 		this.popoutHidden = false;
 		this.clearPendingOpen();
+	}
+
+	private rememberBounds(bounds: WindowBounds) {
+		// Content-driven resizes must never replace the user's manual height.
+		const height = this.settings.dynamicHeight ? this.settings.bounds?.height ?? BASE_HEIGHT : bounds.height;
+		this.settings.bounds = { ...bounds, height };
 	}
 
 	private attachBoundsListener(bw: ElectronBrowserWindow) {
@@ -888,7 +1025,7 @@ export default class FloatingNotesPlugin extends Plugin {
 				if (!this.popoutBW || this.popoutBW.isDestroyed()) return;
 				if (this.popoutHidden) return;
 				const b = this.popoutBW.getBounds();
-				this.settings.bounds = { x: b.x, y: b.y, width: b.width, height: b.height };
+				this.rememberBounds(b);
 				void this.saveSettings();
 			}, 400);
 		};
@@ -904,7 +1041,7 @@ export default class FloatingNotesPlugin extends Plugin {
 			if (this.popoutBW && this.isPopoutAlive() && !this.popoutHidden) {
 				try {
 					const b = this.popoutBW.getBounds();
-					this.settings.bounds = { x: b.x, y: b.y, width: b.width, height: b.height };
+					this.rememberBounds(b);
 					void this.saveSettings();
 				} catch {
 					/* ignore */
@@ -1031,6 +1168,7 @@ export default class FloatingNotesPlugin extends Plugin {
 		this.contentLeaf = leaf;
 
 		await this.applyCapture(leaf);
+		this.updateGlass();
 		this.markContentViewAsNavigation();
 
 		await this.applySidePanelSetting();
@@ -1106,6 +1244,7 @@ class FloatingNotesSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.mode)
 					.onChange(async (value) => {
 						this.plugin.settings.mode = value as CaptureMode;
+						this.plugin.updateGlass();
 						await this.plugin.saveSettings();
 						this.display();
 					})
@@ -1121,6 +1260,7 @@ class FloatingNotesSettingTab extends PluginSettingTab {
 						.setValue(this.plugin.settings.fixedNotePath)
 						.onChange(async (value) => {
 							this.plugin.settings.fixedNotePath = value;
+							this.plugin.updateGlass();
 							await this.plugin.saveSettings();
 						})
 				);
@@ -1177,6 +1317,12 @@ class FloatingNotesSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
+			.setName("Dynamic height")
+			.setDesc("Grow beyond the default height as you type. Turn off to resize manually and scroll inside the note.")
+			.addToggle(toggle => toggle.setValue(this.plugin.settings.dynamicHeight)
+				.onChange(value => this.plugin.setDynamicHeight(value)));
+
+		new Setting(containerEl)
 			.setName("Always on top")
 			.setDesc("Keep the popout above all other apps")
 			.addToggle((toggle) =>
@@ -1212,6 +1358,7 @@ class FloatingNotesSettingTab extends PluginSettingTab {
 						this.plugin.settings.hideTabBar = value;
 						await this.plugin.saveSettings();
 						this.plugin.applyTabBarSetting();
+						this.plugin.updateSizing();
 						await this.plugin.applySidePanelSetting();
 					})
 			);
@@ -1248,20 +1395,26 @@ class FloatingNotesSettingTab extends PluginSettingTab {
 					})
 			);
 
-		new Setting(containerEl)
-			.setName("Window opacity")
-			.setDesc("Transparency of the floating window (0.2–1.0)")
-			.addSlider((slider) =>
-				slider
-					.setLimits(0.2, 1, 0.05)
-					.setValue(this.plugin.settings.opacity)
-					.setDynamicTooltip()
-					.onChange(async (value) => {
-						this.plugin.settings.opacity = value;
+		if (process.platform === "darwin") {
+			new Setting(containerEl)
+				.setName("Scratchpad translucency")
+				.setDesc("Use a frosted background in all capture modes. Text stays fully opaque.")
+				.addToggle(toggle => toggle.setValue(this.plugin.settings.scratchGlass)
+					.onChange(async value => {
+						this.plugin.settings.scratchGlass = value;
+						this.plugin.updateGlass();
 						await this.plugin.saveSettings();
-						this.plugin.applyOpacity();
-					})
-			);
+					}));
+			new Setting(containerEl)
+				.setName("Scratchpad background opacity")
+				.setDesc("Adjust the theme tint over the macOS blur. 100% is solid.")
+				.addSlider(slider => slider.setLimits(0, 100, 5).setDynamicTooltip()
+					.setValue(this.plugin.settings.scratchTint).onChange(async value => {
+						this.plugin.settings.scratchTint = value;
+						this.plugin.updateGlass();
+						await this.plugin.saveSettings();
+					}));
+		}
 
 		new Setting(containerEl)
 			.setName("Server port")

@@ -4,3 +4,6 @@ main.js
 .DS_Store
 data.json
 .env
+
+# Optional macOS build output
+scratch-effect.node
